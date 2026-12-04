@@ -10,6 +10,7 @@ import {
   studentClubMembership,
 } from "@/db/schema";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { roundHours } from "@/lib/formatHours";
 
 // Goal progress for a student. Plain server code (not a server action) so pages and emails
 // can share it. The server actions in src/actions/hours.tsx are the entry points for pages.
@@ -34,9 +35,6 @@ export type ClubGoalProgress = {
 };
 
 export type ClubsOptions = { includeInactive?: boolean };
-
-// Sums of tenth and quarter hours drift in floating point (0.1 + 0.2), so totals keep two places
-const roundHours = (hours: number) => Math.round(hours * 100) / 100;
 
 // A student's active clubs (inactive ones too with includeInactive). A student in a member
 // group gets that group's categories; a student with no group gets every category in the club.

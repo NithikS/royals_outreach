@@ -1,9 +1,10 @@
-import { pgTable, integer, numeric, text, boolean, date, time, timestamp, uniqueIndex, check, foreignKey } from "drizzle-orm/pg-core";
+import { pgTable, integer, numeric, text, boolean, date, time, timestamp, jsonb, uniqueIndex, check, foreignKey } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
+import type { PortfolioSnapshot } from "../lib/portfolio";
 
 // Hours allow quarter, half and tenth hours (0.25, 0.5, 0.6), so they are stored as
 // numeric(6, 2) and read back as JS numbers.
-const hoursColumn = () => numeric("hours", { precision: 6, scale: 2, mode: "number" });
+const hoursColumn = (name = "hours") => numeric(name, { precision: 6, scale: 2, mode: "number" });
 
 // ============================================================
 //  USERS
@@ -291,6 +292,28 @@ export const clubEventAttendance = pgTable("club_event_attendance", {
 }));
 
 // ============================================================
+//  SERVICE PORTFOLIOS
+// ============================================================
+
+// ---------------- service_portfolios ----------------
+// One row per exported portfolio. The snapshot holds everything printed in the PDF, so a
+// re-download and the public Verify page show exactly what was issued, even after the student
+// logs more hours. code is the document number printed on the PDF (RO-7Q4K-2M9X).
+export const servicePortfolios = pgTable("service_portfolios", {
+  portfolioId: integer("portfolio_id").primaryKey().generatedAlwaysAsIdentity(),
+  code:        text("code").notNull().unique(),
+  studentId:   integer("student_id").notNull().references(() => studentUserData.studentId),
+  mode:        text("mode").notNull(),
+  // The clubs picked for a Custom portfolio; empty for Full.
+  clubIds:     integer("club_ids").array().notNull().default(sql`'{}'::integer[]`),
+  totalHours:  hoursColumn("total_hours").notNull(),
+  snapshot:    jsonb("snapshot").$type<PortfolioSnapshot>().notNull(),
+  createdAt:   timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  modeCheck: check("service_portfolios_mode_check", sql`${t.mode} in ('Full', 'Custom')`),
+}));
+
+// ============================================================
 //  RELATIONS
 // ============================================================
 
@@ -302,6 +325,7 @@ export const studentRelations = relations(studentUserData, ({ many }) => ({
   additionalHours: many(additionalHours),
   registrations:   many(registrations),
   eventAttendance: many(clubEventAttendance),
+  portfolios:      many(servicePortfolios),
 }));
 
 export const staffRelations = relations(staffUserData, ({ many }) => ({
@@ -513,5 +537,12 @@ export const clubEventAttendanceRelations = relations(clubEventAttendance, ({ on
   time:    one(clubEventTimes, {
     fields:     [clubEventAttendance.timeId],
     references: [clubEventTimes.timeId],
+  }),
+}));
+
+export const servicePortfolioRelations = relations(servicePortfolios, ({ one }) => ({
+  student: one(studentUserData, {
+    fields:     [servicePortfolios.studentId],
+    references: [studentUserData.studentId],
   }),
 }));

@@ -480,3 +480,23 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ---------------- Export Portfolio (/student/export) ---------------- */
+
+.export-portfolio {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  min-height: 100%;
+}
+
+.export-portfolio-mode-text {
+  max-width: 640px;
+  margin: 0;
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
+}
+
+.export-portfolio-bar {
+  margin-top: auto;
+}
