@@ -31,6 +31,9 @@ type MemberGroupsUIProps = {
 
 const SEARCH_LIMIT = 5;
 
+// Students who left school or are not on the student list can stay in their group but not join one
+const canJoinGroup = (m: ClubMember) => !m.leftSchool && !m.unknownStudent;
+
 export default function MemberGroupsUI({ clubId, clubName, initialGroups, categories, members }: MemberGroupsUIProps) {
   const { showToast } = useToast();
   // Unsaved groups get negative ids until the server assigns real ones
@@ -129,6 +132,7 @@ export default function MemberGroupsUI({ clubId, clubName, initialGroups, catego
     const added: number[] = [];
     const conflicts: number[] = [];
     const notMembers: string[] = [];
+    const leftSchool: number[] = [];
     let alreadyHere = 0;
 
     tokens.forEach((token) => {
@@ -138,9 +142,10 @@ export default function MemberGroupsUI({ clubId, clubName, initialGroups, catego
         return;
       }
       const id = member.studentId;
-      if (added.includes(id) || conflicts.includes(id)) return;
+      if (added.includes(id) || conflicts.includes(id) || leftSchool.includes(id)) return;
       const inGroup = groupOfStudent.get(id);
-      if (!inGroup) added.push(id);
+      if (inGroup?.groupId !== current.groupId && !canJoinGroup(member)) leftSchool.push(id);
+      else if (!inGroup) added.push(id);
       else if (inGroup.groupId === current.groupId) alreadyHere++;
       else conflicts.push(id);
     });
@@ -154,6 +159,7 @@ export default function MemberGroupsUI({ clubId, clubName, initialGroups, catego
         `Added ${plural(added.length, "student")}.`,
         alreadyHere > 0 ? `${alreadyHere} already in this group.` : "",
         notMembers.length > 0 ? `Not in this club: ${notMembers.join(", ")}.` : "",
+        leftSchool.length > 0 ? `Left school or not on the student list: ${leftSchool.join(", ")}.` : "",
       ]
         .filter(Boolean)
         .join(" "),
@@ -345,7 +351,11 @@ export default function MemberGroupsUI({ clubId, clubName, initialGroups, catego
                             · ID {m.studentId} · {m.email}
                           </span>
                         </span>
-                        {!inGroup ? (
+                        {inGroup?.groupId !== current.groupId && !canJoinGroup(m) ? (
+                          <span className="club-groups-result-action">
+                            {m.leftSchool ? "Left School" : "Not On Student List"}
+                          </span>
+                        ) : !inGroup ? (
                           <SaveButton
                             size="sm"
                             icon="person-plus"

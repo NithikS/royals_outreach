@@ -1,9 +1,7 @@
 "use server";
 
-import { db } from "@/db";
-import { studentUserData } from "@/db/schema";
-import { eq } from "drizzle-orm";
 import { CURRENT_STUDENT_ID } from "@/lib/currentStudent";
+import { getStudent } from "@/lib/ssot";
 
 export type CurrentStudent = {
   studentId: number;
@@ -17,17 +15,15 @@ export type CurrentStudent = {
 //                                         Read                                         //
 //--------------------------------------------------------------------------------------//
 
+// The signed-in student from hse-ssot, or null when hse-ssot has no such student.
 export const getCurrentStudent = async (): Promise<CurrentStudent | null> => {
-  const [student] = await db
-    .select()
-    .from(studentUserData)
-    .where(eq(studentUserData.studentId, CURRENT_STUDENT_ID));
+  const student = await getStudent(CURRENT_STUDENT_ID);
   if (!student) return null;
 
   return {
     studentId: student.studentId,
-    fName: student.fName ?? "",
-    lName: student.lName ?? "",
-    gradClass: student.gradClass ?? null,
+    fName: student.fName,
+    lName: student.lName,
+    gradClass: student.gradClass,
   };
 };

@@ -1,14 +1,20 @@
 import { randomInt } from "crypto";
 import { db } from "@/db";
-import { additionalHours, categoryData, clubData, loggedHours, servicePortfolios, studentUserData } from "@/db/schema";
+import { additionalHours, categoryData, clubData, loggedHours, servicePortfolios } from "@/db/schema";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { roundHours } from "@/lib/formatHours";
 import { CODE_ALPHABET } from "@/lib/portfolioCode";
+import { getStudent } from "@/lib/ssot";
 
 // The Official Service Portfolio. Plain server code (not a server action): the PDF, the Export
 // Portfolio page totals and the public Verify page all read this one snapshot, so their numbers
 // never disagree. Only Approved logged hours and every additional_hours row count, from deleted
 // clubs and inactive memberships too, since the service still happened.
+//
+// The student's name and grad class come from the shared student list (src/lib/ssot.ts) when the
+// snapshot is built. Only a current student can issue a new portfolio (savePortfolio checks), but
+// an issued one is read only from its stored snapshot, so it and its Verify page keep working
+// after the student graduates or leaves.
 
 export type PortfolioMode = "Full" | "Custom";
 
@@ -107,12 +113,8 @@ export async function buildPortfolioSnapshot(
   const inClubs = (column: typeof loggedHours.clubId | typeof additionalHours.clubId) =>
     clubIds === "all" ? undefined : inArray(column, clubIds.length > 0 ? clubIds : [-1]);
 
-  const [studentRows, logged, added] = await Promise.all([
-    db
-      .select({ fName: studentUserData.fName, lName: studentUserData.lName, gradClass: studentUserData.gradClass })
-      .from(studentUserData)
-      .where(eq(studentUserData.studentId, studentId))
-      .limit(1),
+  const [student, logged, added] = await Promise.all([
+    getStudent(studentId),
     db
       .select({
         num: loggedHours.num,
@@ -143,8 +145,6 @@ export async function buildPortfolioSnapshot(
       .leftJoin(categoryData, eq(categoryData.categoryId, additionalHours.categoryId))
       .where(and(eq(additionalHours.studentId, studentId), inClubs(additionalHours.clubId))),
   ]);
-
-  const student = studentRows[0];
 
   const log: PortfolioLogRow[] = logged
     .filter((r) => r.date && (r.hours ?? 0) > 0)
@@ -280,7 +280,12 @@ const isUniqueViolation = (error: unknown) => {
 };
 
 // Saves an issued portfolio under a new document number, trying again on the rare duplicate.
+// service_portfolios.student_id has no foreign key to the student list, so this refuses a
+// student who is not a current student (callers check first with getStudent for a clear message).
 export async function savePortfolio(studentId: number, mode: PortfolioMode, pickedClubIds: number[], snapshot: PortfolioSnapshot) {
+  const student = await getStudent(studentId);
+  if (!student?.active) throw new Error(`Student ${studentId} is not a current student, so no portfolio was created.`);
+
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = generatePortfolioCode();
     try {

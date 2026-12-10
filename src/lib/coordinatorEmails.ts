@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { clubStaffAssignment, loggedHours, staffUserData, studentUserData } from "@/db/schema";
+import { clubStaffAssignment, loggedHours, staffUserData } from "@/db/schema";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { coordinatorToken } from "@/lib/coordinatorLink";
 import { appUrl, deliveryAddress, emailDisabledReason, inBatches, sendEmailBatch, type OutgoingEmail } from "@/lib/email";
@@ -7,6 +7,7 @@ import { coordinatorDigestEmail, type EmailContact } from "@/lib/emailTemplates"
 import { formatDate } from "@/lib/formatDate";
 import { fullName } from "@/lib/personName";
 import { daysBetween, schoolDateOf, schoolToday } from "@/lib/schoolDate";
+import { getStudentsByIds, type Student } from "@/lib/ssot";
 
 // Coordinator emails. The job runs at 9am Indiana time every day (src/app/api/cron/daily-emails).
 // A coordinator is emailed that morning when either:
@@ -43,8 +44,8 @@ export type CoordinatorEmailReport = {
 
 type Planned = { email: OutgoingEmail; ids: number[] };
 
-const nameOf = (fName: string | null, lName: string | null) =>
-  fullName({ fName: fName ?? "", lName: lName ?? "" }) || "A student";
+const nameOf = (student: Student | undefined) =>
+  fullName({ fName: student?.fName ?? "", lName: student?.lName ?? "" }) || "A student";
 
 // Staff assigned to each club, as the contacts for questions about its requests.
 export const getSponsorsByClub = async (clubIds: number[]): Promise<Map<number, EmailContact[]>> => {
@@ -91,6 +92,7 @@ const planEmails = async ({ clubId, force = false }: CoordinatorEmailOptions): P
   const rows = await db
     .select({
       num: loggedHours.num,
+      studentId: loggedHours.studentId,
       clubId: loggedHours.clubId,
       email: sql<string>`lower(${loggedHours.coordinatorEmail})`,
       coordinatorName: loggedHours.coordinatorName,
@@ -101,18 +103,17 @@ const planEmails = async ({ clubId, force = false }: CoordinatorEmailOptions): P
       message: loggedHours.optionalMessage,
       emailedAt: loggedHours.coordinatorEmailedAt,
       submittedAt: loggedHours.submittedAt,
-      fName: studentUserData.fName,
-      lName: studentUserData.lName,
     })
     .from(loggedHours)
-    .leftJoin(studentUserData, eq(studentUserData.studentId, loggedHours.studentId))
     .where(and(eq(loggedHours.status, "Pending Email Verification"), isNotNull(loggedHours.coordinatorEmail)))
     .orderBy(loggedHours.date, loggedHours.num);
 
   const planned: Planned[] = [];
   const today = schoolToday();
-  const sponsorsByClub = await getSponsorsByClub([
-    ...new Set(rows.map((r) => r.clubId).filter((id): id is number => id !== null)),
+  // Names only: a student missing from the student list shows as "A student"
+  const [sponsorsByClub, students] = await Promise.all([
+    getSponsorsByClub([...new Set(rows.map((r) => r.clubId).filter((id): id is number => id !== null))]),
+    getStudentsByIds(rows.flatMap((r) => (r.studentId === null ? [] : [r.studentId]))),
   ]);
 
   // One email per coordinator, listing every request waiting on them in any club
@@ -139,7 +140,7 @@ const planEmails = async ({ clubId, force = false }: CoordinatorEmailOptions): P
         link: `${appUrl()}/coordinator/${token}`,
         reminder: !hasNew && lastEmailed !== null,
         requests: requests.map((r) => ({
-          student: nameOf(r.fName, r.lName),
+          student: nameOf(r.studentId === null ? undefined : students.get(r.studentId)),
           opportunity: r.opportunity ?? "",
           date: formatDate(r.date),
           hours: r.hours ?? 0,

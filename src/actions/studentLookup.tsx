@@ -1,8 +1,7 @@
 "use server";
 
-import { db } from "@/db";
-import { studentUserData } from "@/db/schema";
 import { getStudentGoalProgress, getStudentRequests, type ClubGoalProgress, type MyRequest } from "@/actions/hours";
+import { getAllStudents } from "@/lib/ssot";
 
 /** A student in the Look Up Students search. Clubs and hours load when the student is picked. */
 export type StudentIndexEntry = {
@@ -11,6 +10,8 @@ export type StudentIndexEntry = {
   lName: string;
   email: string;
   gradClass: number | null;
+  /** False once the student graduated or left the school. Their history stays viewable. */
+  active: boolean;
 };
 
 /** One student's clubs (inactive memberships too) and every request they logged. */
@@ -23,26 +24,18 @@ export type StudentLookupDetail = {
 //                                         Read                                         //
 //--------------------------------------------------------------------------------------//
 
-// Every student in the school, by last name then first name.
+// Every student in the school, students who left included, by last name then first name.
 // TODO: check the session is staff or admin once auth is added
 export const getStudentIndex = async (): Promise<StudentIndexEntry[]> => {
-  const students = await db
-    .select({
-      studentId: studentUserData.studentId,
-      fName: studentUserData.fName,
-      lName: studentUserData.lName,
-      email: studentUserData.email,
-      gradClass: studentUserData.gradClass,
-    })
-    .from(studentUserData)
-    .orderBy(studentUserData.lName, studentUserData.fName);
+  const students = await getAllStudents();
 
   return students.map((s) => ({
     studentId: s.studentId,
-    fName: s.fName ?? "",
-    lName: s.lName ?? "",
-    email: s.email ?? "",
+    fName: s.fName,
+    lName: s.lName,
+    email: s.email,
     gradClass: s.gradClass,
+    active: s.active,
   }));
 };
 

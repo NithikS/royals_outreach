@@ -10,6 +10,7 @@ import {
 } from "@/db/schema";
 import { and, eq, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
+import { checkCurrentStudents } from "@/lib/ssot";
 
 export type MemberGroup = {
   /** Zero or negative for a group that is not saved yet. */
@@ -83,13 +84,17 @@ export const saveMemberGroups = async (
   }
 
   // Groups, categories and students must all belong to this club
-  const [ownedGroups, clubCategories, members] = await Promise.all([
+  const [ownedGroups, clubCategories, members, currentLinks] = await Promise.all([
     db.select({ groupId: clubMemberGroups.groupId }).from(clubMemberGroups).where(eq(clubMemberGroups.clubId, clubId)),
     db.select({ categoryId: categoryData.categoryId }).from(categoryData).where(eq(categoryData.clubId, clubId)),
     db
       .select({ studentId: studentClubMembership.studentId })
       .from(studentClubMembership)
       .where(eq(studentClubMembership.clubId, clubId)),
+    db
+      .select({ groupId: studentClubGroupAssignment.groupId, studentId: studentClubGroupAssignment.studentId })
+      .from(studentClubGroupAssignment)
+      .where(inArray(studentClubGroupAssignment.groupId, clubGroupIds(clubId))),
   ]);
   const ownedIds = new Set(ownedGroups.map((g) => g.groupId));
   const categoryIds = new Set(clubCategories.map((c) => c.categoryId));
@@ -109,6 +114,22 @@ export const saveMemberGroups = async (
       seen.add(id);
     }
   }
+
+  // Students who left school keep the group they are in, but cannot join or move to another
+  const linked = new Set(currentLinks.map((l) => `${l.groupId}:${l.studentId}`));
+  const joining = cleaned.flatMap((g) => g.studentIds.filter((id) => !linked.has(`${g.groupId}:${id}`)));
+  const { inactive, missing } = await checkCurrentStudents(joining);
+  const refused = [...inactive, ...missing];
+  if (refused.length > 0) {
+    return {
+      success: false,
+      error:
+        refused.length === 1
+          ? `Student ${refused[0]} left school or isn't on the student list, so they can't be added to a group.`
+          : `Students ${refused.join(", ")} left school or aren't on the student list, so they can't be added to a group.`,
+    };
+  }
+
   const toDelete = [...new Set(deletedIds)].filter((id) => ownedIds.has(id));
 
   // New groups need ids before their links can be written

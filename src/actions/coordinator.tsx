@@ -1,7 +1,7 @@
 "use server";
 
 import { db } from "@/db";
-import { categoryData, loggedHours, studentUserData } from "@/db/schema";
+import { categoryData, loggedHours } from "@/db/schema";
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { after } from "next/server";
@@ -9,6 +9,7 @@ import { coordinatorEmailFromToken } from "@/lib/coordinatorLink";
 import { formatDate } from "@/lib/formatDate";
 import { fullName } from "@/lib/personName";
 import { schoolDateOf, schoolToday } from "@/lib/schoolDate";
+import { getStudentsByIds } from "@/lib/ssot";
 import { emailCoordinatorDecision } from "@/lib/studentEmails";
 import { MAX_MESSAGE_LENGTH } from "@/lib/validateLoggedHours";
 
@@ -79,17 +80,23 @@ export const getCoordinatorPage = async (token: string): Promise<CoordinatorPage
   const email = coordinatorEmailFromToken(token);
   if (!email) return null;
 
-  const rows = await db
-    .select({
-      request: loggedHours,
-      fName: studentUserData.fName,
-      lName: studentUserData.lName,
-      gradClass: studentUserData.gradClass,
-    })
+  const requests = await db
+    .select()
     .from(loggedHours)
-    .leftJoin(studentUserData, eq(studentUserData.studentId, loggedHours.studentId))
     .where(isForCoordinator(email))
     .orderBy(desc(loggedHours.submittedAt), desc(loggedHours.num));
+
+  // Names and classes come from hse-ssot. A student it does not have shows as "Unknown Student".
+  const students = await getStudentsByIds(requests.flatMap((r) => (r.studentId === null ? [] : [r.studentId])));
+  const rows = requests.map((request) => {
+    const student = request.studentId === null ? undefined : students.get(request.studentId);
+    return {
+      request,
+      fName: student?.fName ?? null,
+      lName: student?.lName ?? null,
+      gradClass: student?.gradClass ?? null,
+    };
+  });
 
   // Waiting, oldest event first so nothing sits at the bottom
   const waiting = rows

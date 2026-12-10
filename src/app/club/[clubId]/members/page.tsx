@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import ManageMembersUI from "./ui";
 import { getClubConfigById } from "@/actions/club";
-import { getClubGroups, getClubMembers } from "@/actions/members";
+import { getClubGroups, getClubMembers, getStudentListInfo } from "@/actions/members";
 
 export default function ManageMembersPage({ params }: PageProps<"/club/[clubId]/members">) {
   return (
@@ -16,12 +16,21 @@ async function ManageMembersLoader({ params }: { params: Promise<{ clubId: strin
   const clubId = Number((await params).clubId);
   if (!Number.isInteger(clubId)) notFound();
 
-  const [club, members, groups] = await Promise.all([
+  const [club, members, groups, studentList] = await Promise.all([
     getClubConfigById(clubId),
     getClubMembers(clubId),
     getClubGroups(clubId),
+    getStudentListInfo(),
   ]);
   if (!club) notFound();
 
-  return <ManageMembersUI clubId={clubId} clubName={club.clubName} initialMembers={members} groups={groups} />;
+  return (
+    <ManageMembersUI
+      clubId={clubId}
+      clubName={club.clubName}
+      initialMembers={members}
+      groups={groups}
+      studentList={studentList}
+    />
+  );
 }

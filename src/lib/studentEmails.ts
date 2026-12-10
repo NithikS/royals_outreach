@@ -1,6 +1,7 @@
 import { db } from "@/db";
-import { categoryData, clubData, loggedHours, studentClubMembership, studentUserData } from "@/db/schema";
+import { categoryData, clubData, loggedHours, studentClubMembership } from "@/db/schema";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { getStudentsByIds, type Student } from "@/lib/ssot";
 import { getSponsorsByClub } from "@/lib/coordinatorEmails";
 import type { EmailContact } from "@/lib/emailTemplates";
 import { cancelEmail, emailDisabledReason, inBatches, sendEmail, sendEmailBatch, type OutgoingEmail } from "@/lib/email";
@@ -33,6 +34,10 @@ import {
 //
 // These run after the response (next/server's after), so they never slow down or fail the
 // action that caused them: problems are logged, not thrown.
+//
+// Students come from the shared student list (src/lib/ssot.ts). Only current students are
+// emailed or listed as exec contacts: a student who left school (or whose ID is not on the list)
+// gets nothing.
 
 const DEFAULT_CLUB_EMAIL_DELAY_MINUTES = 5;
 
@@ -58,8 +63,11 @@ const report = (what: string, error: unknown) =>
 //                                         Read                                         //
 //--------------------------------------------------------------------------------------//
 
-const loadLogs = (nums: number[]) =>
-  db
+// The address to email a student at: null when they are not a current student or have none.
+const emailOf = (student: Student | undefined) => (student?.active && student.email.trim()) || null;
+
+const loadLogs = async (nums: number[]) => {
+  const rows = await db
     .select({
       num: loggedHours.num,
       studentId: loggedHours.studentId,
@@ -81,15 +89,19 @@ const loadLogs = (nums: number[]) =>
       clubName: clubData.clubName,
       categoryName: categoryData.categoryName,
       needsClubConfirmation: categoryData.needsClubConfirmation,
-      studentEmail: studentUserData.email,
-      fName: studentUserData.fName,
     })
     .from(loggedHours)
     .leftJoin(clubData, eq(clubData.clubId, loggedHours.clubId))
     .leftJoin(categoryData, eq(categoryData.categoryId, loggedHours.categoryId))
-    .leftJoin(studentUserData, eq(studentUserData.studentId, loggedHours.studentId))
     .where(inArray(loggedHours.num, nums))
     .orderBy(loggedHours.date, loggedHours.num);
+
+  const students = await getStudentsByIds(rows.flatMap((r) => (r.studentId === null ? [] : [r.studentId])));
+  return rows.map((r) => {
+    const student = r.studentId === null ? undefined : students.get(r.studentId);
+    return { ...r, studentEmail: emailOf(student), fName: student?.fName ?? null };
+  });
+};
 
 type LogRow = Awaited<ReturnType<typeof loadLogs>>[number];
 
@@ -131,27 +143,27 @@ const progressFor = async (studentId: number, rows: LogRow[]): Promise<StudentEm
   return progress;
 };
 
-// Student execs of the club, listed as contacts after the sponsors.
+// Student execs of the club who are current students, listed as contacts after the sponsors.
 // TODO: once roles are in use, only execs whose role has access to hour requests.
 const getExecContacts = async (clubId: number): Promise<EmailContact[]> => {
   const rows = await db
-    .select({ email: studentUserData.email, fName: studentUserData.fName, lName: studentUserData.lName })
+    .select({ studentId: studentClubMembership.studentId })
     .from(studentClubMembership)
-    .innerJoin(studentUserData, eq(studentUserData.studentId, studentClubMembership.studentId))
     .where(
       and(
         eq(studentClubMembership.clubId, clubId),
         eq(studentClubMembership.is_exec, true),
         sql`coalesce(${studentClubMembership.membership_status}, true)`,
-        isNotNull(studentUserData.email),
+        isNotNull(studentClubMembership.studentId),
       ),
     );
-  return rows
-    .filter((r) => r.email?.trim())
-    .map((r) => ({
-      name: fullName({ fName: r.fName ?? "", lName: r.lName ?? "" }) || "Club Exec",
-      email: r.email!.trim(),
-    }));
+  const students = await getStudentsByIds(rows.map((r) => r.studentId!));
+  return [...new Set(rows.map((r) => r.studentId!))].flatMap((id) => {
+    const student = students.get(id);
+    const email = emailOf(student);
+    if (!student || !email) return [];
+    return [{ name: fullName({ fName: student.fName, lName: student.lName }) || "Club Exec", email }];
+  });
 };
 
 // The club's staff sponsors, then its student execs, each once, never the student the
@@ -401,20 +413,23 @@ export async function emailAddedToClub(clubId: number, studentIds: number[]): Pr
 
     const [categories, students, allContacts] = await Promise.all([
       db.select().from(categoryData).where(eq(categoryData.clubId, clubId)).orderBy(categoryData.categoryId),
-      db
-        .select({ email: studentUserData.email, fName: studentUserData.fName })
-        .from(studentUserData)
-        .where(inArray(studentUserData.studentId, studentIds)),
+      getStudentsByIds(studentIds),
       contactsFor(clubId, ""),
     ]);
 
-    const emails = students
-      .filter((s) => s.email?.trim())
+    // Only current students with an email
+    const recipients = [...new Set(studentIds)].flatMap((id) => {
+      const student = students.get(id);
+      const email = emailOf(student);
+      return student && email ? [{ email, fName: student.fName }] : [];
+    });
+
+    const emails = recipients
       .map((s) =>
         fromUpdates(
           studentAddedToClubEmail({
-            to: s.email!.trim(),
-            firstName: s.fName ?? "",
+            to: s.email,
+            firstName: s.fName,
             club: club.clubName ?? "your club",
             categories: categories.map((c) => ({
               name: c.categoryName ?? "",
@@ -422,7 +437,7 @@ export async function emailAddedToClub(clubId: number, studentIds: number[]): Pr
               needsEmailVerification: !!c.needsEmailVerification,
               needsClubConfirmation: !!c.needsClubConfirmation,
             })),
-            contacts: allContacts.filter((c) => c.email.toLowerCase() !== s.email!.trim().toLowerCase()),
+            contacts: allContacts.filter((c) => c.email.toLowerCase() !== s.email.toLowerCase()),
           }),
         ),
       );

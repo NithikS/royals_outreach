@@ -35,7 +35,7 @@ async function HourRequestsLoader({ params }: { params: Promise<{ clubId: string
       clubName={club.clubName}
       requests={requests}
       categories={categories}
-      members={members.filter((m) => m.isActive)}
+      members={members.filter((m) => m.isActive && !m.leftSchool && !m.unknownStudent)}
       today={schoolToday()}
     />
   );

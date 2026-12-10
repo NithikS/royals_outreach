@@ -10,14 +10,14 @@ import {
   clubMemberGroups,
   studentClubGroupAssignment,
   studentClubMembership,
-  studentUserData,
 } from "@/db/schema";
-import { and, asc, count, countDistinct, eq, ilike, inArray, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, count, countDistinct, eq, inArray, notInArray, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { refresh } from "next/cache";
 import { CURRENT_STUDENT_ID } from "@/lib/currentStudent";
 import { schoolToday } from "@/lib/schoolDate";
 import { normalizeId, scannedStudentId } from "@/lib/scannerIds";
+import { checkCurrentStudents, getActiveStudentIds, getStudentsByIds, searchStudentsAmong } from "@/lib/ssot";
 
 export type AttendanceStatus = "Present" | "Late" | "Excused" | "Absent";
 
@@ -141,10 +141,16 @@ export type MarkAttendanceResult =
 
 export type MarkRestAbsentResult = { success: true; changed: number } | { success: false; error: string };
 
+/**
+ * Why a scanned ID cannot be checked in: it is not on the student list, the student left school
+ * (graduated or inactive), or they are not an active member of this club.
+ */
+export type ScanMissReason = "notOnStudentList" | "notCurrentStudent" | "notMember";
+
 export type CheckInLookup =
   | { success: true; kind: "students"; students: RosterStudent[] }
   | { success: true; kind: "student"; student: RosterStudent }
-  | { success: true; kind: "notMember"; scannedId: string }
+  | { success: true; kind: "notMember"; scannedId: string; reason: ScanMissReason }
   | { success: false; error: string };
 
 const STATUSES: AttendanceStatus[] = ["Present", "Late", "Excused", "Absent"];
@@ -158,6 +164,8 @@ const MAX_TIMES = 6;
 const SEARCH_LIMIT = 6;
 
 const EVENT_NOT_FOUND = "This event no longer exists. The list has been updated.";
+const NOT_ON_STUDENT_LIST = "That student is not on the student list.";
+const NOT_CURRENT_STUDENT = "That student is no longer a current student.";
 
 //--------------------------------------------------------------------------------------//
 //                                   Other Functions                                    //
@@ -229,7 +237,8 @@ const timesAndGroups = async (eventIds: number[]) => {
 };
 
 // Active club members in each event's groups. This is the expected roster, worked out now so
-// group changes made after the event was created still count.
+// group changes made after the event was created still count. Students who left school (or are
+// not on the student list) are not expected.
 const assignedStudents = async (clubId: number, eventIds: number[]) => {
   const rows = await db
     .selectDistinct({ eventId: clubEventGroups.eventId, studentId: studentClubGroupAssignment.studentId })
@@ -243,29 +252,23 @@ const assignedStudents = async (clubId: number, eventIds: number[]) => {
       ),
     )
     .where(and(inArray(clubEventGroups.eventId, eventIds), IS_ACTIVE_MEMBER));
+  const current = await getActiveStudentIds(rows.flatMap((r) => (r.studentId === null ? [] : [r.studentId])));
 
   const byEvent = new Map<number, Set<number>>();
   for (const row of rows) {
-    if (row.studentId === null) continue;
+    if (row.studentId === null || !current.has(row.studentId)) continue;
     byEvent.set(row.eventId, (byEvent.get(row.eventId) ?? new Set()).add(row.studentId));
   }
   return (eventId: number) => byEvent.get(eventId) ?? new Set<number>();
 };
 
-// Names, group, assignment and attendance for the given students at one event.
+// Names, group, assignment and attendance for the given students at one event, in the order
+// given. Students who left school are included; IDs not on the student list are left out.
 const describeStudents = async (clubId: number, eventId: number, studentIds: number[]): Promise<RosterStudent[]> => {
   if (studentIds.length === 0) return [];
 
   const [students, groups, eventGroups, activeMembers, rows] = await Promise.all([
-    db
-      .select({
-        studentId: studentUserData.studentId,
-        fName: studentUserData.fName,
-        lName: studentUserData.lName,
-        email: studentUserData.email,
-      })
-      .from(studentUserData)
-      .where(inArray(studentUserData.studentId, studentIds)),
+    getStudentsByIds(studentIds),
     // Each student is in at most one group per club
     db
       .select({
@@ -297,23 +300,24 @@ const describeStudents = async (clubId: number, eventId: number, studentIds: num
   const eventGroupIds = new Set(eventGroups.map((g) => g.groupId));
   const active = new Set(activeMembers.map((m) => m.studentId));
   const rowByStudent = new Map(rows.map((r) => [r.studentId, r]));
-  const order = new Map(studentIds.map((id, i) => [id, i]));
 
-  return students
-    .map((s) => {
-      const group = groupByStudent.get(s.studentId);
-      const row = rowByStudent.get(s.studentId);
-      return {
-        studentId: s.studentId,
-        fName: s.fName ?? "",
-        lName: s.lName ?? "",
-        email: s.email ?? "",
+  return [...new Set(studentIds)].flatMap((id) => {
+    const s = students.get(id);
+    if (!s) return [];
+    const group = groupByStudent.get(id);
+    const row = rowByStudent.get(id);
+    return [
+      {
+        studentId: id,
+        fName: s.fName,
+        lName: s.lName,
+        email: s.email,
         groupName: group?.groupName ?? null,
-        isAssigned: active.has(s.studentId) && !!group && eventGroupIds.has(group.groupId),
+        isAssigned: active.has(id) && !!group && eventGroupIds.has(group.groupId),
         attendance: row ? toAttendance(row) : null,
-      };
-    })
-    .sort((a, b) => (order.get(a.studentId) ?? 0) - (order.get(b.studentId) ?? 0));
+      },
+    ];
+  });
 };
 
 const isActiveMember = async (clubId: number, studentId: number) => {
@@ -458,12 +462,13 @@ export const getClubEvent = async (clubId: number, eventId: number): Promise<Clu
 };
 
 // The club's groups with how many active members each has, for the Assigned Groups checkboxes.
+// Members who left school are not counted, since they are no longer expected at events.
 export const getEventGroupOptions = async (clubId: number): Promise<EventGroupOption[]> => {
   const rows = await db
     .select({
       groupId: clubMemberGroups.groupId,
       groupName: clubMemberGroups.groupName,
-      memberCount: count(studentClubMembership.num),
+      studentId: studentClubMembership.studentId,
     })
     .from(clubMemberGroups)
     .leftJoin(studentClubGroupAssignment, eq(studentClubGroupAssignment.groupId, clubMemberGroups.groupId))
@@ -476,10 +481,16 @@ export const getEventGroupOptions = async (clubId: number): Promise<EventGroupOp
       ),
     )
     .where(eq(clubMemberGroups.clubId, clubId))
-    .groupBy(clubMemberGroups.groupId, clubMemberGroups.groupName)
-    .orderBy(asc(clubMemberGroups.groupName));
+    .orderBy(asc(clubMemberGroups.groupName), asc(clubMemberGroups.groupId));
+  const current = await getActiveStudentIds(rows.flatMap((r) => (r.studentId === null ? [] : [r.studentId])));
 
-  return rows.map((g) => ({ groupId: g.groupId, groupName: g.groupName ?? "", memberCount: g.memberCount }));
+  const groups = new Map<number, EventGroupOption>();
+  for (const r of rows) {
+    const group = groups.get(r.groupId) ?? { groupId: r.groupId, groupName: r.groupName ?? "", memberCount: 0 };
+    if (r.studentId !== null && current.has(r.studentId)) group.memberCount++;
+    groups.set(r.groupId, group);
+  }
+  return [...groups.values()];
 };
 
 // The Events badge in the club panel side nav.
@@ -492,8 +503,9 @@ export const getClubEventsTodayCount = async (clubId: number): Promise<number> =
   return row?.today ?? 0;
 };
 
-// Search active members by name, ID or email (up to 6), or resolve one scanned ID. Each result
-// says whether the student is assigned to the event and how they are marked so far.
+// Search active members by name, ID or email (up to 6), or resolve one scanned ID. Only current
+// students are offered. Each result says whether the student is assigned to the event and how
+// they are marked so far.
 export const lookupCheckIn = async (
   clubId: number,
   eventId: number,
@@ -506,40 +518,36 @@ export const lookupCheckIn = async (
   if ("scannedId" in lookup) {
     const scannedId = normalizeId(lookup.scannedId);
     const studentId = scannedStudentId(scannedId);
-    if (studentId === null || !(await isActiveMember(clubId, studentId))) {
-      return { success: true, kind: "notMember", scannedId };
-    }
+    const notFound = (reason: ScanMissReason): CheckInLookup => ({ success: true, kind: "notMember", scannedId, reason });
+    if (studentId === null) return notFound("notOnStudentList");
+
+    const [current, member] = await Promise.all([checkCurrentStudents([studentId]), isActiveMember(clubId, studentId)]);
+    if (current.missing.length > 0) return notFound("notOnStudentList");
+    if (current.inactive.length > 0) return notFound("notCurrentStudent");
+    if (!member) return notFound("notMember");
+
     const [student] = await describeStudents(clubId, eventId, [studentId]);
-    return student ? { success: true, kind: "student", student } : { success: true, kind: "notMember", scannedId };
+    return student ? { success: true, kind: "student", student } : notFound("notOnStudentList");
   }
 
   // Search
   const query = clean(lookup.query).slice(0, 100);
   if (query.length < 2) return { success: true, kind: "students", students: [] };
-  const pattern = `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
-  const matches = await db
-    .select({ studentId: studentUserData.studentId })
+  const members = await db
+    .select({ studentId: studentClubMembership.studentId })
     .from(studentClubMembership)
-    .innerJoin(studentUserData, eq(studentUserData.studentId, studentClubMembership.studentId))
-    .where(
-      and(
-        eq(studentClubMembership.clubId, clubId),
-        IS_ACTIVE_MEMBER,
-        or(
-          ilike(sql`coalesce(${studentUserData.fName}, '') || ' ' || coalesce(${studentUserData.lName}, '')`, pattern),
-          ilike(studentUserData.email, pattern),
-          ilike(sql`${studentUserData.studentId}::text`, pattern),
-        ),
-      ),
-    )
-    .orderBy(asc(studentUserData.lName), asc(studentUserData.fName))
-    .limit(SEARCH_LIMIT);
+    .where(and(eq(studentClubMembership.clubId, clubId), IS_ACTIVE_MEMBER));
+  const matches = await searchStudentsAmong(
+    members.flatMap((m) => (m.studentId === null ? [] : [m.studentId])),
+    query,
+    { activeOnly: true },
+  );
 
   const students = await describeStudents(
     clubId,
     eventId,
-    matches.map((m) => m.studentId),
+    matches.slice(0, SEARCH_LIMIT).map((m) => m.studentId),
   );
   return { success: true, kind: "students", students };
 };
@@ -752,13 +760,14 @@ export const markAttendance = async (
   if (!METHODS.includes(input?.method)) return { success: false, error: "Choose how they checked in." };
   if (!isId(eventId) || !isId(studentId)) return { success: false, error: EVENT_NOT_FOUND };
 
-  const [[event], times, member, [assigned]] = await Promise.all([
+  const [[event], times, current, member, [assigned]] = await Promise.all([
     db.select({ eventId: clubEvents.eventId }).from(clubEvents).where(isClubEvent(clubId, eventId)),
     db
       .select({ timeId: clubEventTimes.timeId })
       .from(clubEventTimes)
       .where(eq(clubEventTimes.eventId, eventId))
       .orderBy(asc(clubEventTimes.sortOrder), asc(clubEventTimes.timeId)),
+    checkCurrentStudents([studentId]),
     isActiveMember(clubId, studentId),
     db
       .select({ groupId: clubEventGroups.groupId })
@@ -771,6 +780,9 @@ export const markAttendance = async (
     refresh();
     return { success: false, error: EVENT_NOT_FOUND };
   }
+  // student_id has no foreign key to the student list, so check it here
+  if (current.missing.length > 0) return { success: false, error: NOT_ON_STUDENT_LIST };
+  if (current.inactive.length > 0) return { success: false, error: NOT_CURRENT_STUDENT };
   if (!member) return { success: false, error: "That student is not an active member of this club." };
   if (!assigned && !input.isWalkIn) {
     return { success: false, notAssigned: true, error: "That student is not assigned to this event. Add them as a walk in." };
@@ -844,6 +856,7 @@ export const markRestAbsent = async (clubId: number, eventId: number): Promise<M
   ]);
   if (!event) return { success: false, error: EVENT_NOT_FOUND };
 
+  // assignedStudents only has current students, checked against the student list
   const marked = new Set(rows.map((r) => r.studentId));
   const unmarked = [...assignedFor(eventId)].filter((id) => !marked.has(id));
   if (unmarked.length === 0) return { success: true, changed: 0 };

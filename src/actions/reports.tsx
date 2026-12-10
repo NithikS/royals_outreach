@@ -16,11 +16,11 @@ import {
   studentClubGroupAssignment,
   studentClubMembership,
   studentRoleAssignment,
-  studentUserData,
 } from "@/db/schema";
 import { eq, getTableColumns, getTableName, isTable, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { getClubProgress } from "@/actions/clubProgress";
+import { getAllStudents, getGradClasses } from "@/lib/ssot";
 import { schoolToday } from "@/lib/schoolDate";
 
 // The admin Reports page. The page reads everything it needs here and builds each file in the
@@ -33,6 +33,8 @@ export type ReportStudent = {
   lName: string;
   email: string;
   gradClass: number | null;
+  /** False once the student graduated or left. They stay in reports, which cover past years. */
+  active: boolean;
 };
 
 export type ReportClub = { clubId: number; clubName: string };
@@ -155,16 +157,14 @@ export const getReportFilters = async (): Promise<ReportFilters> => {
       .innerJoin(clubData, eq(clubData.clubId, categoryData.clubId))
       .where(liveClub)
       .orderBy(categoryData.categoryName),
-    db
-      .selectDistinct({ gradClass: studentUserData.gradClass })
-      .from(studentUserData)
-      .orderBy(studentUserData.gradClass),
+    // Every class, graduated ones included, since reports cover past years too
+    getGradClasses(),
   ]);
 
   return {
     clubs: clubs.map((c) => ({ clubId: c.clubId, clubName: c.clubName ?? "" })),
     categories: categories.map((c) => ({ clubId: c.clubId ?? 0, name: c.name ?? "" })),
-    gradClasses: classes.map((c) => c.gradClass).filter((g): g is number => g !== null),
+    gradClasses: classes,
   };
 };
 
@@ -172,15 +172,8 @@ export const getReportFilters = async (): Promise<ReportFilters> => {
 // TODO: check the session is an admin once auth is added
 export const getReportData = async (): Promise<ReportData> => {
   const [students, clubs, categories, staff, memberships, groups, roles, logged, added, sheets, regs] = await Promise.all([
-    db
-      .select({
-        studentId: studentUserData.studentId,
-        fName: studentUserData.fName,
-        lName: studentUserData.lName,
-        email: studentUserData.email,
-        gradClass: studentUserData.gradClass,
-      })
-      .from(studentUserData),
+    // Students who left are included, so their past hours still have a name and class
+    getAllStudents(),
     db.select({ clubId: clubData.clubId, clubName: clubData.clubName }).from(clubData).where(liveClub).orderBy(clubData.clubName),
     db
       .select({
@@ -298,10 +291,11 @@ export const getReportData = async (): Promise<ReportData> => {
     today: schoolToday(),
     students: students.map((s) => ({
       studentId: s.studentId,
-      fName: s.fName ?? "",
-      lName: s.lName ?? "",
-      email: s.email ?? "",
+      fName: s.fName,
+      lName: s.lName,
+      email: s.email,
       gradClass: s.gradClass,
+      active: s.active,
     })),
     clubs: clubs.map((c) => ({ clubId: c.clubId, clubName: c.clubName ?? "" })),
     categories: categories.map((c) => ({ categoryId: c.categoryId, clubId: c.clubId ?? 0, name: c.name ?? "", goal: c.goal ?? 0 })),
@@ -388,15 +382,26 @@ export const getAllTables = async (): Promise<TableDump[]> => {
   // The schema module also exports relations, which are not tables
   const tables = Object.values(schema).filter((value) => isTable(value)) as unknown as PgTable[];
 
-  return Promise.all(
-    tables.map(async (table) => {
-      const columns = Object.entries(getTableColumns(table));
-      const rows = (await db.select().from(table)) as Record<string, unknown>[];
-      return {
-        name: getTableName(table),
-        headers: columns.map(([, column]) => column.name),
-        rows: rows.map((row) => columns.map(([key]) => toCell(row[key]))),
-      };
-    }),
-  );
+  const [dumps, students] = await Promise.all([
+    Promise.all(
+      tables.map(async (table) => {
+        const columns = Object.entries(getTableColumns(table));
+        const rows = (await db.select().from(table)) as Record<string, unknown>[];
+        return {
+          name: getTableName(table),
+          headers: columns.map(([, column]) => column.name),
+          rows: rows.map((row) => columns.map(([key]) => toCell(row[key]))),
+        };
+      }),
+    ),
+    getAllStudents(),
+  ]);
+
+  // Students live in hse-ssot now, so they are added as their own sheet with Outreach's IDs
+  const studentDump: TableDump = {
+    name: "students",
+    headers: ["student_id", "f_name", "l_name", "email", "grad_class", "active", "source"],
+    rows: students.map((s) => [s.studentId, s.fName, s.lName, s.email, s.gradClass, s.active, s.source]),
+  };
+  return [studentDump, ...dumps];
 };

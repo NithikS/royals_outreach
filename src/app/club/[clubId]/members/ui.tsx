@@ -23,15 +23,19 @@ import { fullName } from "@/lib/personName";
 import { plural } from "@/lib/plural";
 
 import {
+  addNewStudentToClub,
   addStudentsToClub,
   assignMembersToGroup,
+  checkNewStudent,
+  searchStudentList,
   getClubMembers,
+  reactivateStudentForClub,
   removeMembersAndHistory,
   setMembersActive,
+  type AddStudentsResult,
   type ClubGroup,
   type ClubMember,
-  type ConflictChoices,
-  type NewStudent,
+  type StudentListInfo,
 } from "@/actions/members";
 
 type ManageMembersUIProps = {
@@ -39,6 +43,7 @@ type ManageMembersUIProps = {
   clubName: string;
   initialMembers: ClubMember[];
   groups: ClubGroup[];
+  studentList: StudentListInfo;
 };
 
 type MemberRow = ClubMember & { id: number };
@@ -47,6 +52,7 @@ type Filters = { gradClass: string; group: string; status: string };
 
 const ALL = "all";
 const NO_GROUP = "none";
+const LEFT_SCHOOL = "leftSchool";
 
 const DEFAULT_FILTERS: Filters = { gradClass: ALL, group: ALL, status: ALL };
 const DEFAULT_SORT: SortKey = "lName";
@@ -93,7 +99,8 @@ const DATA_COLUMNS: {
   {
     key: "status",
     label: "Status",
-    value: (m) => (m.isActive ? "Active" : "Inactive"),
+    value: (m) =>
+      `${m.isActive ? "Active" : "Inactive"}${m.leftSchool ? " (Left School)" : ""}`,
   },
 ];
 
@@ -102,6 +109,7 @@ export default function ManageMembersUI({
   clubName,
   initialMembers,
   groups,
+  studentList,
 }: ManageMembersUIProps) {
   const { showToast } = useToast();
 
@@ -151,7 +159,9 @@ export default function ManageMembersUI({
           String(m.groupId) !== filters.group
         )
           return false;
-        if (
+        if (filters.status === LEFT_SCHOOL) {
+          if (!m.leftSchool) return false;
+        } else if (
           filters.status !== ALL &&
           (filters.status === "active") !== m.isActive
         )
@@ -172,6 +182,9 @@ export default function ManageMembersUI({
   // Actions only apply to selected students the filters still show
   const selectedShown = visible.filter((m) => selected.has(m.studentId));
   const selectedIds = selectedShown.map((m) => m.studentId);
+  const inactiveSelectedIds = selectedShown
+    .filter((m) => !m.isActive)
+    .map((m) => m.studentId);
   const allShownSelected =
     visible.length > 0 && selectedShown.length === visible.length;
 
@@ -190,9 +203,16 @@ export default function ManageMembersUI({
     message: string,
   ) => {
     try {
-      const result = await action();
-      if ((result as { success?: boolean } | undefined)?.success === false)
-        throw new Error("Action failed");
+      const result = (await action()) as
+        | { success?: boolean; error?: string }
+        | undefined;
+      if (result?.success === false) {
+        showToast(
+          result.error ?? "Something went wrong. Please try again.",
+          "danger",
+        );
+        return;
+      }
       await reload();
       setSelected(new Set());
       setDialog(null);
@@ -202,11 +222,8 @@ export default function ManageMembersUI({
     }
   };
 
-  const handleAdd = async (
-    students: NewStudent[],
-    choices?: ConflictChoices,
-  ) => {
-    const result = await addStudentsToClub(clubId, students, choices);
+  // Reloads the roster and sums up what an add did
+  const reportAdd = async (result: AddStudentsResult) => {
     const parts = [
       result.added > 0 ? `added ${plural(result.added, "student")}` : "",
       result.reactivated > 0 ? `reactivated ${result.reactivated}` : "",
@@ -218,8 +235,12 @@ export default function ManageMembersUI({
     if (parts.length > 0) {
       await reload();
       const summary = parts.join(", ");
+      const listNote =
+        result.listDetailsUsed > 0
+          ? ` Used the student list's name and email for ${plural(result.listDetailsUsed, "student")}.`
+          : "";
       showToast(
-        `${summary.charAt(0).toUpperCase()}${summary.slice(1)}.`,
+        `${summary.charAt(0).toUpperCase()}${summary.slice(1)}.${listNote}`,
         "success",
       );
     }
@@ -287,7 +308,7 @@ export default function ManageMembersUI({
       ),
       render: (m) => (
         <Checkbox
-          ariaLabel={`Select ${fullName(m)}`}
+          ariaLabel={`Select ${m.unknownStudent ? `student ${m.studentId}` : fullName(m)}`}
           checked={selected.has(m.studentId)}
           onChange={(on) => toggle([m.studentId], on)}
         />
@@ -309,10 +330,15 @@ export default function ManageMembersUI({
               <Badge tone={m.isActive ? "approved" : "info"}>
                 {m.isActive ? "Active" : "Inactive"}
               </Badge>
+              {m.leftSchool && <Badge tone="denied">Left School</Badge>}
               {m.isExec && <Badge tone="pending">Exec</Badge>}
             </span>
           );
         }
+        if (m.unknownStudent && column.key === "fName") {
+          return <span className="members-unknown">Unknown Student</span>;
+        }
+        if (m.unknownStudent && column.key === "lName") return "";
         return column.value(m);
       },
     })),
@@ -410,6 +436,7 @@ export default function ManageMembersUI({
                     { value: ALL, label: "All Statuses" },
                     { value: "active", label: "Active" },
                     { value: "inactive", label: "Inactive" },
+                    { value: LEFT_SCHOOL, label: "Left School" },
                   ],
                 },
               ]}
@@ -453,15 +480,16 @@ export default function ManageMembersUI({
                   >
                     Assign To Group
                   </SaveButton>
-                  {selectedShown.some((m) => !m.isActive) && (
+                  {inactiveSelectedIds.length > 0 && (
                     <SaveButton
                       size="sm"
                       variant="secondary"
                       icon="arrow-counterclockwise"
                       onClick={() =>
                         runOnSelected(
-                          () => setMembersActive(clubId, selectedIds, true),
-                          `Reactivated ${plural(selectedIds.length, "student")}.`,
+                          () =>
+                            setMembersActive(clubId, inactiveSelectedIds, true),
+                          `Reactivated ${plural(inactiveSelectedIds.length, "student")}.`,
                         )
                       }
                     >
@@ -498,7 +526,21 @@ export default function ManageMembersUI({
 
       {/* Dialogs */}
       {dialog === "add" && (
-        <AddStudentsDialog onAdd={handleAdd} onClose={() => setDialog(null)} />
+        <AddStudentsDialog
+          studentList={studentList}
+          onAdd={async (students) =>
+            reportAdd(await addStudentsToClub(clubId, students))
+          }
+          onSearch={(query) => searchStudentList(clubId, query)}
+          onCheckNew={checkNewStudent}
+          onAddNew={async (student) =>
+            reportAdd(await addNewStudentToClub(clubId, student))
+          }
+          onReactivate={async (studentId) =>
+            reportAdd(await reactivateStudentForClub(clubId, studentId))
+          }
+          onClose={() => setDialog(null)}
+        />
       )}
       {dialog === "remove" && (
         <RemoveMembersDialog

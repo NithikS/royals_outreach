@@ -2,6 +2,7 @@
 
 import { CURRENT_STUDENT_ID } from "@/lib/currentStudent";
 import { buildPortfolioSnapshot, savePortfolio, type PortfolioMode } from "@/lib/portfolio";
+import { getStudent } from "@/lib/ssot";
 
 /** A club tile on Export Portfolio: a club the student has approved hours in. */
 export type ExportClub = {
@@ -33,6 +34,7 @@ export const getExportOptions = async (): Promise<ExportOptionsData> => {
 
 // Issues a portfolio: builds the snapshot, saves it under a new document number and returns the
 // number for the download route. Custom portfolios only take clubs the student has hours in.
+// Only current students can issue one; portfolios issued before they left still verify.
 export const createPortfolio = async ({
   mode,
   clubIds,
@@ -41,6 +43,12 @@ export const createPortfolio = async ({
   clubIds: number[];
 }): Promise<CreatePortfolioResult> => {
   if (mode !== "Full" && mode !== "Custom") return { success: false, error: "Choose Full or Custom Portfolio." };
+
+  const student = await getStudent(CURRENT_STUDENT_ID);
+  if (!student) return { success: false, error: "You are not on the student list, so a portfolio cannot be created." };
+  if (!student.active) {
+    return { success: false, error: "Only current students can create a new portfolio. Portfolios you already issued still verify." };
+  }
 
   let picked: number[] = [];
   if (mode === "Custom") {

@@ -55,6 +55,7 @@ export default function StudentLookupView({ students }: StudentLookupViewProps) 
       email: s.email,
       gradYear: s.gradClass,
       studentId: String(s.studentId),
+      leftSchool: !s.active,
       loading: !detail,
       clubs: (detail?.clubs ?? []).map((c) => ({
         name: c.clubName,

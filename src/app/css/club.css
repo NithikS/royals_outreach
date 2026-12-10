@@ -334,22 +334,131 @@
   color: var(--primaryBlue);
 }
 
-.members-conflict {
+/* Students who need a decision before they can join the club */
+.members-review-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-4);
+}
+
+.members-review-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
   padding-bottom: var(--space-4);
   border-bottom: var(--border-cell) solid var(--secondarySilver);
 }
 
-.members-conflict-title {
+.members-review-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.members-review-title {
+  margin: 0;
   font-weight: var(--fw-bold);
   color: var(--primaryBlue);
 }
 
-.members-conflict-summary {
+.members-review-matches {
   display: flex;
   flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-cell) solid var(--secondarySilver);
+  border-radius: var(--radius-input);
+}
+
+.members-review-match {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.members-review-match-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.members-review-match-name {
+  font-weight: var(--fw-bold);
+  color: var(--primaryBlue);
+}
+
+.members-review-question {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-weight: var(--fw-semibold);
+}
+
+.members-review-question > span {
+  flex: 1;
+  min-width: 200px;
+}
+
+.members-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+/* Search-as-you-type for adding one student */
+.members-search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.members-search-results[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+/* Matching students by name is allowed but discouraged */
+.members-name-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-input);
+  background: var(--amberTint);
+  color: var(--amberText);
+  font-size: 14px;
+  font-weight: var(--fw-semibold);
+}
+
+/* New student details on the confirm screen */
+.members-confirm-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  padding: var(--space-4);
+  border: var(--border-cell) solid var(--secondarySilver);
+  border-radius: var(--radius-input);
+}
+
+.members-confirm-list dt {
+  font-size: 13.5px;
+  font-weight: var(--fw-semibold);
+  color: var(--secondaryGray);
+}
+
+.members-confirm-list dd {
+  margin: 0;
+  font-weight: var(--fw-bold);
+  color: var(--primaryBlue);
+  overflow-wrap: anywhere;
+}
+
+/* Roster name of a member the student list does not have */
+.members-unknown {
+  font-style: italic;
+  color: var(--secondaryGray);
 }
 
 /* ===== Categories page ===== */

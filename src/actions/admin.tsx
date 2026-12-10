@@ -1,12 +1,10 @@
 "use server";
 
-import { db } from "@/db";
-import { adminUserData } from "@/db/schema";
-import { eq } from "drizzle-orm";
-import { CURRENT_ADMIN_ID } from "@/lib/currentAdmin";
+import { findSchoolAdminByEmail } from "@/lib/ssot";
+import { CURRENT_ADMIN_EMAIL } from "@/lib/currentAdmin";
 
 export type CurrentAdmin = {
-  adminId: number;
+  adminId: string;
   fName: string;
   lName: string;
 };
@@ -15,9 +13,10 @@ export type CurrentAdmin = {
 //                                         Read                                         //
 //--------------------------------------------------------------------------------------//
 
+// Outreach's admins are the school admins in hse-ssot (school_admin_data)
 export const getCurrentAdmin = async (): Promise<CurrentAdmin | null> => {
-  const [admin] = await db.select().from(adminUserData).where(eq(adminUserData.adminId, CURRENT_ADMIN_ID));
+  const admin = await findSchoolAdminByEmail(CURRENT_ADMIN_EMAIL);
   if (!admin) return null;
 
-  return { adminId: admin.adminId, fName: admin.fName ?? "", lName: admin.lName ?? "" };
+  return { adminId: admin.adminId, fName: admin.fName, lName: admin.lName };
 };

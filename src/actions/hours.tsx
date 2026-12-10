@@ -10,6 +10,7 @@ import { CURRENT_STUDENT_ID } from "@/lib/currentStudent";
 import { formatDate } from "@/lib/formatDate";
 import { getClubsFor, getGoalProgressFor, type ClubGoalProgress } from "@/lib/goalProgress";
 import { schoolToday } from "@/lib/schoolDate";
+import { checkCurrentStudents } from "@/lib/ssot";
 import { emailLogSubmitted } from "@/lib/studentEmails";
 import { cleanLoggedHours, validateLoggedHours, type LoggedHoursFields } from "@/lib/validateLoggedHours";
 
@@ -160,8 +161,14 @@ export const getMyPendingRequestCount = async (): Promise<number> => {
 export const logHours = async (
   input: LogHoursInput,
 ): Promise<{ success: true; status: HourRequestStatus } | { success: false; error: string }> => {
+  // hse-ssot replaced the foreign key to the student table, so only a current student can log hours
+  const [clubs, school] = await Promise.all([getLogHoursClubs(), checkCurrentStudents([CURRENT_STUDENT_ID])]);
+  if (school.active.length === 0) {
+    return { success: false, error: "Only current students can log hours. Ask your school if you think this is a mistake." };
+  }
+
   // The club and category must be open to this student
-  const club = (await getLogHoursClubs()).find((c) => c.clubId === input.clubId);
+  const club = clubs.find((c) => c.clubId === input.clubId);
   if (!club) return { success: false, error: "You are not an active member of that club." };
   const category = club.categories.find((c) => c.categoryId === input.categoryId);
   if (!category) return { success: false, error: `You cannot log hours in that category for ${club.clubName}.` };

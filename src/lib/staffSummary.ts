@@ -10,13 +10,13 @@ import {
   staffUserData,
   studentClubGroupAssignment,
   studentClubMembership,
-  studentUserData,
 } from "@/db/schema";
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { REMINDER_DAYS } from "@/lib/coordinatorEmails";
 import { appUrl, deliveryAddress, emailDisabledReason, sendEmail } from "@/lib/email";
 import { fullName } from "@/lib/personName";
 import { daysBetween, schoolDateOf, schoolMoment, schoolToday } from "@/lib/schoolDate";
+import { getStudentsByIds, type Student } from "@/lib/ssot";
 import { staffWeeklySummaryEmail, type StaffWeeklySummary } from "@/lib/staffEmailTemplates";
 
 // The Monday summary for staff sponsors: one email per sponsor per club they are assigned to,
@@ -72,8 +72,9 @@ const coordinatorEmailsSoFar = (loggedOn: string, today: string) => {
   return days < 0 ? 1 : Math.floor(days / REMINDER_DAYS) + 1;
 };
 
-const nameOf = (fName: string | null, lName: string | null) =>
-  fullName({ fName: fName ?? "", lName: lName ?? "" }) || "A student";
+// A student missing from the student list shows as "A student".
+const nameOf = (student: Student | undefined) =>
+  fullName({ fName: student?.fName ?? "", lName: student?.lName ?? "" }) || "A student";
 
 //--------------------------------------------------------------------------------------//
 //                                       Summary                                        //
@@ -169,23 +170,21 @@ const summarizeClub = async (
         .from(loggedHours)
         .where(and(inClub, inArray(loggedHours.status, ["Pending Club Verification", "Pending Email Verification"])))
         .groupBy(loggedHours.status),
+      // Names come from the student list below
       db
         .select({
-          fName: studentUserData.fName,
-          lName: studentUserData.lName,
+          studentId: loggedHours.studentId,
           hours: sql<number>`sum(${loggedHours.hours})`.mapWith(Number),
         })
         .from(loggedHours)
-        .innerJoin(studentUserData, eq(studentUserData.studentId, loggedHours.studentId))
-        .where(and(decidedLastWeek, eq(loggedHours.status, "Approved")))
-        .groupBy(loggedHours.studentId, studentUserData.fName, studentUserData.lName)
-        .orderBy(sql`sum(${loggedHours.hours}) desc`)
+        .where(and(decidedLastWeek, eq(loggedHours.status, "Approved"), isNotNull(loggedHours.studentId)))
+        .groupBy(loggedHours.studentId)
+        .orderBy(sql`sum(${loggedHours.hours}) desc`, loggedHours.studentId)
         .limit(5),
       // Each request waiting on a coordinator, oldest first
       db
         .select({
-          fName: studentUserData.fName,
-          lName: studentUserData.lName,
+          studentId: loggedHours.studentId,
           opportunity: loggedHours.opportunityName,
           organization: loggedHours.orgName,
           coordinatorName: loggedHours.coordinatorName,
@@ -195,10 +194,16 @@ const summarizeClub = async (
           emailedAt: loggedHours.coordinatorEmailedAt,
         })
         .from(loggedHours)
-        .leftJoin(studentUserData, eq(studentUserData.studentId, loggedHours.studentId))
         .where(and(inClub, eq(loggedHours.status, "Pending Email Verification")))
         .orderBy(sql`${loggedHours.submittedAt} asc nulls first`, loggedHours.num),
     ]);
+
+  // Names for the top students and the listed coordinator requests, in one read
+  const listed = onCoordinators.slice(0, COORDINATOR_LIST_LIMIT);
+  const students = await getStudentsByIds(
+    [...top, ...listed].flatMap((r) => (r.studentId === null ? [] : [r.studentId])),
+  );
+  const studentOf = (studentId: number | null) => (studentId === null ? undefined : students.get(studentId));
 
   // Approved hours by student and category, logged and added together
   const approved = new Map<string, number>();
@@ -287,12 +292,12 @@ const summarizeClub = async (
         met: c.met,
         averagePercent: c.goal > 0 ? Math.round((c.percentTotal / c.members) * 100) : null,
       })),
-    topStudents: top.map((t) => ({ name: nameOf(t.fName, t.lName), hours: roundHours(t.hours) })),
-    coordinatorRequests: onCoordinators.slice(0, COORDINATOR_LIST_LIMIT).map((r) => {
+    topStudents: top.map((t) => ({ name: nameOf(studentOf(t.studentId)), hours: roundHours(t.hours) })),
+    coordinatorRequests: listed.map((r) => {
       // Rows logged before submitted_at existed fall back to the volunteer date
       const loggedOn = r.submittedAt ? schoolDateOf(r.submittedAt) : (r.date ?? week.today);
       return {
-        student: nameOf(r.fName, r.lName),
+        student: nameOf(studentOf(r.studentId)),
         opportunity: r.opportunity ?? "",
         organization: r.organization ?? "",
         coordinatorName: r.coordinatorName ?? "",

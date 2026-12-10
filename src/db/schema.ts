@@ -1,4 +1,4 @@
-import { pgTable, integer, numeric, text, boolean, date, time, timestamp, jsonb, uniqueIndex, check, foreignKey } from "drizzle-orm/pg-core";
+import { pgTable, integer, numeric, text, boolean, date, time, timestamp, jsonb, uniqueIndex, check } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 import type { PortfolioSnapshot } from "../lib/portfolio";
 
@@ -10,30 +10,13 @@ const hoursColumn = (name = "hours") => numeric(name, { precision: 6, scale: 2, 
 //  USERS
 // ============================================================
 
-// Emails are matched case-insensitively against the login email, so each
-// user table gets a lower(email) unique index to make that a DB guarantee.
+// Students and admins are not stored here. They live in the shared hse-ssot database (see
+// src/lib/ssot.ts), and every student_id column below holds an hse-ssot student ID as an integer.
+// There is no foreign key to another database, so app code checks those IDs instead
+// (checkCurrentStudents in src/lib/ssot.ts) before inserting rows.
 
-// ---------------- student_user_data ----------------
-// student_id is the school-issued ID, so it is not generated.
-export const studentUserData = pgTable("student_user_data", {
-  studentId: integer("student_id").primaryKey(),
-  email:     text("email"),
-  fName:     text("f_name"),
-  lName:     text("l_name"),
-  gradClass: integer("grad_class"),
-}, (t) => ({
-  emailLowerUnique: uniqueIndex("student_user_data_email_lower_unique").on(sql`lower(${t.email})`),
-}));
-
-// ---------------- admin_user_data ----------------
-export const adminUserData = pgTable("admin_user_data", {
-  adminId: integer("admin_id").primaryKey().generatedAlwaysAsIdentity(),
-  email:   text("email"),
-  fName:   text("f_name"),
-  lName:   text("l_name"),
-}, (t) => ({
-  emailLowerUnique: uniqueIndex("admin_user_data_email_lower_unique").on(sql`lower(${t.email})`),
-}));
+// Staff emails are matched case-insensitively against the login email, so staff_user_data
+// gets a lower(email) unique index to make that a DB guarantee.
 
 // ---------------- staff_user_data ----------------
 export const staffUserData = pgTable("staff_user_data", {
@@ -75,7 +58,7 @@ export const categoryData = pgTable("category_data", {
 export const studentClubMembership = pgTable("student_club_membership", {
   num:       integer("num").primaryKey().generatedAlwaysAsIdentity(),
   clubId:    integer("club_id").references(() => clubData.clubId),
-  studentId: integer("student_id").references(() => studentUserData.studentId),
+  studentId: integer("student_id"),
   membership_status:    boolean("membership_status"),
   is_exec:    boolean("is_exec"),
 });
@@ -108,7 +91,7 @@ export const categoryClubGroupAssignment = pgTable("category_club_group_assignme
 // ---------------- student_club_group_assignment ----------------
 export const studentClubGroupAssignment = pgTable("student_club_group_assignment", {
   num:       integer("num").primaryKey().generatedAlwaysAsIdentity(),
-  studentId: integer("student_id").references(() => studentUserData.studentId),
+  studentId: integer("student_id"),
   groupId:   integer("group_id").references(() => clubMemberGroups.groupId),
 });
 
@@ -141,7 +124,7 @@ export const rolePermissions = pgTable("role_permissions", {
 // ---------------- student_role_assignment ----------------
 export const studentRoleAssignment = pgTable("student_role_assignment", {
   num:       integer("num").primaryKey().generatedAlwaysAsIdentity(),
-  studentId: integer("student_id").references(() => studentUserData.studentId),
+  studentId: integer("student_id"),
   clubId:    integer("club_id").references(() => clubData.clubId),
   roleId:    integer("role_id").references(() => roleData.roleId),
 });
@@ -153,7 +136,7 @@ export const studentRoleAssignment = pgTable("student_role_assignment", {
 // ---------------- logged_hours ----------------
 export const loggedHours = pgTable("logged_hours", {
   num:              integer("num").primaryKey().generatedAlwaysAsIdentity(),
-  studentId:        integer("student_id").references(() => studentUserData.studentId),
+  studentId:        integer("student_id"),
   clubId:           integer("club_id").references(() => clubData.clubId),
   opportunityName:  text("opportunity_name"),
   date:             date("date"),
@@ -188,7 +171,7 @@ export const loggedHours = pgTable("logged_hours", {
 // ---------------- additional_hours ----------------
 export const additionalHours = pgTable("additional_hours", {
   num:        integer("num").primaryKey().generatedAlwaysAsIdentity(),
-  studentId:  integer("student_id").references(() => studentUserData.studentId),
+  studentId:  integer("student_id"),
   clubId:     integer("club_id").references(() => clubData.clubId),
   hours:      hoursColumn(),
   categoryId: integer("category_id").references(() => categoryData.categoryId),
@@ -217,7 +200,7 @@ export const signUps = pgTable("sign_ups", {
 export const registrations = pgTable("registrations", {
   num:            integer("num").primaryKey().generatedAlwaysAsIdentity(),
   signUpId:       integer("sign_up_id").references(() => signUps.signUpId),
-  studentId:      integer("student_id").references(() => studentUserData.studentId),
+  studentId:      integer("student_id"),
   timeRegistered: text("time_registered"),
   status:         text("status"),
 });
@@ -279,13 +262,6 @@ export const clubEventAttendance = pgTable("club_event_attendance", {
   isWalkIn:  boolean("is_walk_in").notNull().default(false),
   markedAt:  timestamp("marked_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
-  // Named by hand: the generated name is 64 characters, past Postgres's 63, so drizzle-kit would
-  // see the shortened name as a different constraint on every push.
-  studentFk: foreignKey({
-    name:           "club_event_attendance_student_id_fk",
-    columns:        [t.studentId],
-    foreignColumns: [studentUserData.studentId],
-  }),
   eventStudentUnique: uniqueIndex("club_event_attendance_event_student_unique").on(t.eventId, t.studentId),
   statusCheck: check("club_event_attendance_status_check", sql`${t.status} in ('Present', 'Late', 'Excused', 'Absent')`),
   methodCheck: check("club_event_attendance_method_check", sql`${t.method} in ('Scanned', 'Search', 'Manual')`),
@@ -302,7 +278,7 @@ export const clubEventAttendance = pgTable("club_event_attendance", {
 export const servicePortfolios = pgTable("service_portfolios", {
   portfolioId: integer("portfolio_id").primaryKey().generatedAlwaysAsIdentity(),
   code:        text("code").notNull().unique(),
-  studentId:   integer("student_id").notNull().references(() => studentUserData.studentId),
+  studentId:   integer("student_id").notNull(),
   mode:        text("mode").notNull(),
   // The clubs picked for a Custom portfolio; empty for Full.
   clubIds:     integer("club_ids").array().notNull().default(sql`'{}'::integer[]`),
@@ -316,17 +292,6 @@ export const servicePortfolios = pgTable("service_portfolios", {
 // ============================================================
 //  RELATIONS
 // ============================================================
-
-export const studentRelations = relations(studentUserData, ({ many }) => ({
-  memberships:     many(studentClubMembership),
-  groups:          many(studentClubGroupAssignment),
-  roles:           many(studentRoleAssignment),
-  loggedHours:     many(loggedHours),
-  additionalHours: many(additionalHours),
-  registrations:   many(registrations),
-  eventAttendance: many(clubEventAttendance),
-  portfolios:      many(servicePortfolios),
-}));
 
 export const staffRelations = relations(staffUserData, ({ many }) => ({
   clubs: many(clubStaffAssignment),
@@ -358,10 +323,6 @@ export const studentClubMembershipRelations = relations(studentClubMembership, (
   club:    one(clubData, {
     fields:     [studentClubMembership.clubId],
     references: [clubData.clubId],
-  }),
-  student: one(studentUserData, {
-    fields:     [studentClubMembership.studentId],
-    references: [studentUserData.studentId],
   }),
 }));
 
@@ -398,10 +359,6 @@ export const categoryClubGroupAssignmentRelations = relations(categoryClubGroupA
 }));
 
 export const studentClubGroupAssignmentRelations = relations(studentClubGroupAssignment, ({ one }) => ({
-  student: one(studentUserData, {
-    fields:     [studentClubGroupAssignment.studentId],
-    references: [studentUserData.studentId],
-  }),
   group:   one(clubMemberGroups, {
     fields:     [studentClubGroupAssignment.groupId],
     references: [clubMemberGroups.groupId],
@@ -433,10 +390,6 @@ export const rolePermissionRelations = relations(rolePermissions, ({ one }) => (
 }));
 
 export const studentRoleAssignmentRelations = relations(studentRoleAssignment, ({ one }) => ({
-  student: one(studentUserData, {
-    fields:     [studentRoleAssignment.studentId],
-    references: [studentUserData.studentId],
-  }),
   club:    one(clubData, {
     fields:     [studentRoleAssignment.clubId],
     references: [clubData.clubId],
@@ -448,10 +401,6 @@ export const studentRoleAssignmentRelations = relations(studentRoleAssignment, (
 }));
 
 export const loggedHoursRelations = relations(loggedHours, ({ one }) => ({
-  student:  one(studentUserData, {
-    fields:     [loggedHours.studentId],
-    references: [studentUserData.studentId],
-  }),
   club:     one(clubData, {
     fields:     [loggedHours.clubId],
     references: [clubData.clubId],
@@ -463,10 +412,6 @@ export const loggedHoursRelations = relations(loggedHours, ({ one }) => ({
 }));
 
 export const additionalHoursRelations = relations(additionalHours, ({ one }) => ({
-  student:  one(studentUserData, {
-    fields:     [additionalHours.studentId],
-    references: [studentUserData.studentId],
-  }),
   club:     one(clubData, {
     fields:     [additionalHours.clubId],
     references: [clubData.clubId],
@@ -489,10 +434,6 @@ export const registrationRelations = relations(registrations, ({ one }) => ({
   signUp:  one(signUps, {
     fields:     [registrations.signUpId],
     references: [signUps.signUpId],
-  }),
-  student: one(studentUserData, {
-    fields:     [registrations.studentId],
-    references: [studentUserData.studentId],
   }),
 }));
 
@@ -530,19 +471,8 @@ export const clubEventAttendanceRelations = relations(clubEventAttendance, ({ on
     fields:     [clubEventAttendance.eventId],
     references: [clubEvents.eventId],
   }),
-  student: one(studentUserData, {
-    fields:     [clubEventAttendance.studentId],
-    references: [studentUserData.studentId],
-  }),
   time:    one(clubEventTimes, {
     fields:     [clubEventAttendance.timeId],
     references: [clubEventTimes.timeId],
-  }),
-}));
-
-export const servicePortfolioRelations = relations(servicePortfolios, ({ one }) => ({
-  student: one(studentUserData, {
-    fields:     [servicePortfolios.studentId],
-    references: [studentUserData.studentId],
   }),
 }));

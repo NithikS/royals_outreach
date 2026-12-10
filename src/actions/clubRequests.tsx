@@ -1,7 +1,7 @@
 "use server";
 
 import { db } from "@/db";
-import { categoryData, clubData, loggedHours, studentClubMembership, studentUserData } from "@/db/schema";
+import { categoryData, clubData, loggedHours, studentClubMembership } from "@/db/schema";
 import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { after } from "next/server";
@@ -9,6 +9,7 @@ import type { HourRequest, HourRequestStatus } from "@/app/components/requestRow
 import { formatDate } from "@/lib/formatDate";
 import { schoolDateOf, schoolToday } from "@/lib/schoolDate";
 import { sendCoordinatorEmails } from "@/lib/coordinatorEmails";
+import { checkCurrentStudents, getStudentsByIds } from "@/lib/ssot";
 import { cancelDeletedClubEmails, updateClubDecisionEmails } from "@/lib/studentEmails";
 import { MAX_MESSAGE_LENGTH, dateError, hoursError, opportunityNameError } from "@/lib/validateLoggedHours";
 
@@ -107,40 +108,42 @@ export const getClubRequests = async (clubId: number): Promise<ClubRequest[]> =>
       request: loggedHours,
       clubName: clubData.clubName,
       categoryName: categoryData.categoryName,
-      fName: studentUserData.fName,
-      lName: studentUserData.lName,
-      studentEmail: studentUserData.email,
     })
     .from(loggedHours)
     .leftJoin(clubData, eq(clubData.clubId, loggedHours.clubId))
     .leftJoin(categoryData, eq(categoryData.categoryId, loggedHours.categoryId))
-    .leftJoin(studentUserData, eq(studentUserData.studentId, loggedHours.studentId))
     .where(eq(loggedHours.clubId, clubId))
     .orderBy(desc(loggedHours.date), desc(loggedHours.num));
 
-  return rows.map(({ request, clubName, categoryName, fName, lName, studentEmail }) => ({
-    id: request.num,
-    studentId: request.studentId,
-    opportunity: request.opportunityName ?? "",
-    student: { fName: fName ?? "", lName: lName ?? "" },
-    club: clubName ?? undefined,
-    category: categoryName ?? undefined,
-    categoryId: request.categoryId,
-    date: formatDate(request.date, "short"),
-    fullDate: formatDate(request.date),
-    isoDate: request.date ?? "",
-    submittedOn: request.submittedAt ? schoolDateOf(request.submittedAt) : null,
-    isManual: !request.orgName,
-    studentEmail: studentEmail ?? undefined,
-    hours: request.hours ?? 0,
-    status: request.status as HourRequestStatus,
-    hasPhoto: !!request.imageId,
-    organization: request.orgName ?? undefined,
-    coordinator: request.coordinatorName ?? undefined,
-    coordinatorEmail: request.coordinatorEmail ?? undefined,
-    message: request.optionalMessage ?? undefined,
-    denyMessage: request.denyMessage ?? undefined,
-  }));
+  // Names come from hse-ssot. A student it does not have keeps the row with a blank name.
+  const students = await getStudentsByIds(rows.flatMap(({ request }) => (request.studentId === null ? [] : [request.studentId])));
+
+  return rows.map(({ request, clubName, categoryName }) => {
+    const student = request.studentId === null ? undefined : students.get(request.studentId);
+    return {
+      id: request.num,
+      studentId: request.studentId,
+      opportunity: request.opportunityName ?? "",
+      student: { fName: student?.fName ?? "", lName: student?.lName ?? "" },
+      club: clubName ?? undefined,
+      category: categoryName ?? undefined,
+      categoryId: request.categoryId,
+      date: formatDate(request.date, "short"),
+      fullDate: formatDate(request.date),
+      isoDate: request.date ?? "",
+      submittedOn: request.submittedAt ? schoolDateOf(request.submittedAt) : null,
+      isManual: !request.orgName,
+      studentEmail: student?.email,
+      hours: request.hours ?? 0,
+      status: request.status as HourRequestStatus,
+      hasPhoto: !!request.imageId,
+      organization: request.orgName ?? undefined,
+      coordinator: request.coordinatorName ?? undefined,
+      coordinatorEmail: request.coordinatorEmail ?? undefined,
+      message: request.optionalMessage ?? undefined,
+      denyMessage: request.denyMessage ?? undefined,
+    };
+  });
 };
 
 // The Hour Requests badge in the side nav: only requests waiting on the club.
@@ -348,17 +351,25 @@ export const addClubHours = async (
     opportunityNameError(opportunityName) ?? dateError(input.isoDate, schoolToday()) ?? hoursError(hours);
   if (problem) return { success: false, error: problem };
 
-  const [member] = await db
-    .select({ studentId: studentClubMembership.studentId })
-    .from(studentClubMembership)
-    .where(
-      and(
-        eq(studentClubMembership.clubId, clubId),
-        eq(studentClubMembership.studentId, input.studentId),
-        sql`coalesce(${studentClubMembership.membership_status}, true)`,
+  // hse-ssot replaced the foreign key to the student table, so the student is checked there too
+  const [[member], school] = await Promise.all([
+    db
+      .select({ studentId: studentClubMembership.studentId })
+      .from(studentClubMembership)
+      .where(
+        and(
+          eq(studentClubMembership.clubId, clubId),
+          eq(studentClubMembership.studentId, input.studentId),
+          sql`coalesce(${studentClubMembership.membership_status}, true)`,
+        ),
       ),
-    );
+    checkCurrentStudents([input.studentId]),
+  ]);
   if (!member) return { success: false, error: "That student is not an active member of this club." };
+  if (school.inactive.length > 0) {
+    return { success: false, error: "That student has graduated or left the school, so hours cannot be added for them." };
+  }
+  if (school.active.length === 0) return { success: false, error: "That student is not on the school's student list." };
 
   const [{ categories }] = await db
     .select({ categories: count() })

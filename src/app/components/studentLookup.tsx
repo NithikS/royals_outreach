@@ -53,6 +53,8 @@ export type LookupStudent = {
   gradYear: number | string | null;
   /** School student ID, shown in the club view and matched by search. */
   studentId?: string;
+  /** Graduated or left the school: noted in the banner. Their history is still shown. */
+  leftSchool?: boolean;
   clubs: StudentClub[];
   logs: HourRequest[];
   /** Clubs and logs are still being fetched; the detail shows a loading line instead. */
@@ -293,6 +295,7 @@ function StudentDetail({
       <BannerHeader
         eyebrow={[
           student.gradYear !== null && `Class Of ${student.gradYear}`,
+          student.leftSchool && "Left School",
           !club && student.email,
           club && scopedClub?.inactive && "Inactive Member",
         ]

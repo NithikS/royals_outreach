@@ -28,6 +28,7 @@ import {
   type AttendanceStatus,
   type ClubEventTime,
   type MarkAttendanceResult,
+  type ScanMissReason,
   type RosterStudent,
 } from "@/actions/events";
 
@@ -111,7 +112,7 @@ export default function AttendanceScanner({
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
   const [flash, setFlash] = useState<{ tone: Tone; shownAt: number } | null>(null);
   const [recent, setRecent] = useState<RecentScan[]>([]);
-  const [notFoundId, setNotFoundId] = useState<string | null>(null);
+  const [notFound, setNotFound] = useState<{ scannedId: string; reason: ScanMissReason } | null>(null);
   const [isSecure, setIsSecure] = useState(true);
 
   const cameraRef = useRef<BarcodeCamera | null>(null); // controls returned by startBarcodeCamera
@@ -131,7 +132,7 @@ export default function AttendanceScanner({
     : event.times[0]
       ? `${formatTime(event.times[0].startTime)} · ${event.times[0].location}`
       : "";
-  const popupOpen = covered || notFoundId !== null;
+  const popupOpen = covered || notFound !== null;
 
   useDialogFocus(panelRef, { active: !popupOpen, onEscape: onClose });
 
@@ -236,10 +237,10 @@ export default function AttendanceScanner({
         showFlash("danger");
         playBeep(330, 0.25);
       } else if (lookup.kind === "notMember") {
-        // Not a club member: show the popup. Decoding stays paused until OK.
+        // Not a club member (or not a current student): show the popup. Decoding stays paused until OK.
         waitsForPopup = true;
-        setNotFoundId(lookup.scannedId);
-        showStatus("danger", "x-circle-fill", `ID ${lookup.scannedId} is not a club member.`);
+        setNotFound({ scannedId: lookup.scannedId, reason: lookup.reason });
+        showStatus("danger", "x-circle-fill", `ID ${lookup.scannedId} ${SCAN_MISS_STATUS[lookup.reason]}.`);
         showFlash("danger");
         playBeep(600, 0.1);
         addRecent({ name: `ID ${lookup.scannedId}`, status: "Not Found", tone: "danger", icon: "x-circle-fill", sub: nowLine() });
@@ -295,8 +296,8 @@ export default function AttendanceScanner({
   }, [popupOpen]);
 
   const closeNotFound = () => {
-    lastScanRef.current = { id: notFoundId ?? "", time: Date.now() };
-    setNotFoundId(null);
+    lastScanRef.current = { id: notFound?.scannedId ?? "", time: Date.now() };
+    setNotFound(null);
     resumeScanner();
   };
 
@@ -515,16 +516,39 @@ export default function AttendanceScanner({
         </p>
       </div>
 
-      {notFoundId !== null && (
-        <NotFoundPrompt scannedId={notFoundId} clubName={clubName} onClose={closeNotFound} />
+      {notFound !== null && (
+        <NotFoundPrompt
+          scannedId={notFound.scannedId}
+          reason={notFound.reason}
+          clubName={clubName}
+          onClose={closeNotFound}
+        />
       )}
     </div>
   );
 }
 
-function NotFoundPrompt({ scannedId, clubName, onClose }: { scannedId: string; clubName: string; onClose: () => void }) {
+// The scanner status line after "ID 123456", for each reason a scan cannot be checked in.
+const SCAN_MISS_STATUS: Record<ScanMissReason, string> = {
+  notOnStudentList: "is not on the student list",
+  notCurrentStudent: "is no longer a current student",
+  notMember: "is not a club member",
+};
+
+function NotFoundPrompt({
+  scannedId,
+  reason,
+  clubName,
+  onClose,
+}: {
+  scannedId: string;
+  reason: ScanMissReason;
+  clubName: string;
+  onClose: () => void;
+}) {
   const titleId = useId();
   const bodyId = useId();
+  const club = clubName || "this club";
 
   return (
     <CheckInPrompt
@@ -532,7 +556,13 @@ function NotFoundPrompt({ scannedId, clubName, onClose }: { scannedId: string; c
       bodyId={bodyId}
       tone="danger"
       icon="person-x"
-      title="No Club Member Found"
+      title={
+        reason === "notOnStudentList"
+          ? "Not On The Student List"
+          : reason === "notCurrentStudent"
+            ? "No Longer A Current Student"
+            : "No Club Member Found"
+      }
       who={`ID ${scannedId}`}
       onEscape={onClose}
       actions={(primaryRef) => (
@@ -541,10 +571,22 @@ function NotFoundPrompt({ scannedId, clubName, onClose }: { scannedId: string; c
         </button>
       )}
     >
-      <p>
-        This ID does not match anyone in {clubName || "this club"}. Only club members can be checked in. Check that the
-        student joined the club in Royals Outreach.
-      </p>
+      {reason === "notOnStudentList" ? (
+        <p>
+          This ID does not match any student on the school&apos;s student list. Check the card, or ask a staff sponsor to
+          add the student.
+        </p>
+      ) : reason === "notCurrentStudent" ? (
+        <p>
+          This student is no longer a current student (they graduated or left school), so they cannot be checked in to{" "}
+          {club}.
+        </p>
+      ) : (
+        <p>
+          This ID does not match anyone in {club}. Only club members can be checked in. Check that the student joined the
+          club in Royals Outreach.
+        </p>
+      )}
     </CheckInPrompt>
   );
 }
